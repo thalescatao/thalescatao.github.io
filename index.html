@@ -2032,6 +2032,9 @@
     // Remember the last image you left each project on — never reset to first.
     const portfolioImageIndexByProject = {};
     let portfolioTrackCenterObserver = null;
+    let syncPortfolioCameraAnchor = () => false;
+    let notifyPortfolioCameraUserScroll = () => {};
+    let resetPortfolioCameraAnchor = () => {};
     let portfolioSelectionAnimationTimer = 0;
     const PORTFOLIO_FEATURE_MS = 1500; // abrir/fechar a coluna (igual a --portfolio-feature-duration no CSS)
     const PORTFOLIO_SWITCH_MS = 1200;  // trocar de um projeto aberto para outro (card, coluna e câmera)
@@ -2335,6 +2338,7 @@
       card?.querySelectorAll('.portfolio-feature-arrow, .portfolio-feature-counter').forEach(control => { control.hidden = true; });
       feature.hidden = true;
       document.getElementById('portfolio-track')?.append(feature);
+      resetPortfolioCameraAnchor();
       window.dispatchEvent(new Event('scroll'));
       if (restoreFocus) card?.querySelector('.portfolio-card-image')?.focus({ preventScroll: true });
     };
@@ -2999,6 +3003,13 @@
         const dtSec = Math.min(0.05, Math.max(0.0001, (now - lastTime) / 1000));
         lastTime = now;
 
+        const beforeAnchor = track.scrollLeft;
+        if (syncPortfolioCameraAnchor()) {
+          const anchorDelta = track.scrollLeft - beforeAnchor;
+          virtualScroll += anchorDelta;
+          lastAppliedScroll = track.scrollLeft;
+        }
+
         const max = Math.max(0, track.scrollWidth - track.clientWidth);
         const rawTargetVel = computeTargetVel();
         const atWall = max <= 0 ||
@@ -3030,6 +3041,7 @@
           }
           track.scrollLeft = virtualScroll;
           lastAppliedScroll = track.scrollLeft;
+          notifyPortfolioCameraUserScroll();
         } else {
           if (atWall || isPaused()) smoothVel = 0;
           virtualScroll = track.scrollLeft;
@@ -3386,6 +3398,7 @@
       };
 
       const updateEdges = () => {
+        syncPortfolioCameraAnchor();
         const max = Math.max(0, track.scrollWidth - track.clientWidth);
         const atStart = track.scrollLeft <= 1;
         const atEnd = track.scrollLeft >= max - 1;
@@ -3511,7 +3524,9 @@
         const { trackRect, firstRect, lastRect, leftInset, rightInset } = getTrackInsets(cards);
         if (firstRect.width < 1 || lastRect.width < 1) return null;
         const maxScroll = track.scrollWidth - track.clientWidth;
-        const progress = maxScroll > 1 ? Math.min(1, Math.max(0, track.scrollLeft / maxScroll)) : 0;
+        let progress = maxScroll > 1 ? Math.min(1, Math.max(0, track.scrollLeft / maxScroll)) : 0;
+        if (track.scrollLeft <= 1) progress = 0;
+        else if (maxScroll > 1 && track.scrollLeft >= maxScroll - 1) progress = 1;
         const anchorX = trackRect.left + anchorOffset(progress, leftInset, rightInset);
         for (let index = 0; index < cards.length; index++) {
           const rect = getCardUnitRect(cards[index]);
@@ -3528,20 +3543,54 @@
       };
 
       const apply = () => {
-        if (mobilePortrait.matches || !focus || pointerActive || userMoved || activePortfolioProjectId) return;
-        const cards = track.querySelectorAll('.portfolio-card');
-        const card = cards[focus.index];
-        if (!card) return;
-        const rect = getCardUnitRect(card);
-        if (rect.width < 1) return;
-        const { trackRect, leftInset, rightInset } = getTrackInsets(cards);
-        const delta = rect.left + rect.width * focus.ratio - (trackRect.left + anchorOffset(focus.progress, leftInset, rightInset));
-        if (Math.abs(delta) < 0.6) return;
+        if (mobilePortrait.matches || !focus || pointerActive || userMoved || activePortfolioProjectId) return false;
         const maxScroll = Math.max(0, track.scrollWidth - track.clientWidth);
-        const next = Math.min(maxScroll, Math.max(0, track.scrollLeft + delta));
-        if (Math.abs(next - track.scrollLeft) < 0.6) return;
+        let next;
+        if (focus.progress >= 1) {
+          next = maxScroll;
+        } else if (focus.progress <= 0) {
+          next = 0;
+        } else {
+          const cards = track.querySelectorAll('.portfolio-card');
+          const card = cards[focus.index];
+          if (!card) return false;
+          const rect = getCardUnitRect(card);
+          if (rect.width < 1) return false;
+          const { trackRect, leftInset, rightInset } = getTrackInsets(cards);
+          const delta = rect.left + rect.width * focus.ratio - (trackRect.left + anchorOffset(focus.progress, leftInset, rightInset));
+          if (Math.abs(delta) < 0.6) return false;
+          next = Math.min(maxScroll, Math.max(0, track.scrollLeft + delta));
+        }
+        if (Math.abs(next - track.scrollLeft) < 0.5) return false;
         track.scrollLeft = next;
         lastAppliedScroll = track.scrollLeft;
+        return true;
+      };
+
+      syncPortfolioCameraAnchor = () => {
+        if (!horizontalIntent || pointerActive || userMoved || activePortfolioProjectId || !focus) return false;
+        if (!layoutChanged()) return false;
+        return apply();
+      };
+
+      notifyPortfolioCameraUserScroll = () => {
+        if (activePortfolioProjectId) return;
+        horizontalIntent = true;
+        lastAppliedScroll = track.scrollLeft;
+        focus = capture() || focus;
+        rememberLayout();
+        userMoved = false;
+        kick();
+      };
+
+      resetPortfolioCameraAnchor = () => {
+        focus = null;
+        lastAppliedScroll = null;
+        userMoved = true;
+        if (track.scrollLeft > 1) {
+          horizontalIntent = true;
+          kick();
+        }
       };
 
       const tick = () => {
